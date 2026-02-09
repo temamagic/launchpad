@@ -1,24 +1,96 @@
-const targetDeviceName = "Launchpad Mini MK3 LPMiniMK3 DAW In";
+const targetDeviceNames = ["Launchpad MK1", "Novation Launchpad MK1", "Launchpad"];
 const dropTargets = document.querySelectorAll('td[data-drop]');
 const tdNodes = document.querySelectorAll('td[data-id]');
 const tdNodesMap = new Map();
 const noteNumbers = [];
 let targetMidiDevice = null;
+let detectedDeviceName = null;
 
 
 let midi = null; // Global MIDIAccess object
 let audios = {}; // Object for storing id => audio bindings
 let padsColors = {}; // Object for storing id => color bindings
 
-// Colors
-let padColorRed = 72;
-let padColorGreen = 64;
-let padColorBlue = 79;
-let padColorPink = 107;
-let padColorYellow = 74;
-let padColorCyan = 78;
-let padColorOrange = 84;
-let padColorGray = 0;
+// Novation Launchpad MK1 note mapping
+// MIDI layout from actual hardware:
+// Row 0 (bottom): notes 0-8
+// Row 1: notes 16-24
+// Row 2: notes 32-40
+// Row 3: notes 48-56
+// Row 4: notes 64-72
+// Row 5: notes 80-88
+// Row 6: notes 96-104
+// Row 7 (top): notes 112-120
+// Function buttons: notes 104-111
+
+// Grid ID layout in HTML (visual):
+// Row 1 (top): 81-89
+// Row 2: 71-79
+// Row 3: 61-69
+// Row 4: 51-59
+// Row 5: 41-49
+// Row 6: 31-39
+// Row 7: 21-29
+// Row 8 (bottom): 11-19
+// Function row: 91-99
+
+// Maps incoming MIDI notes to grid IDs
+function mapMidiNoteToGridId(midiNote) {
+    // Function buttons: MIDI 104-111 → Grid 91-98
+    if (midiNote >= 104 && midiNote <= 111) {
+        return 91 + (midiNote - 104);
+    }
+    
+    // Grid pads: 0-120 with 16-note spacing
+    if (midiNote < 0 || midiNote > 120) {
+        return null;
+    }
+    
+    const midiRow = Math.floor(midiNote / 16);
+    const midiCol = midiNote % 16;
+    
+    // Only valid columns are 0-8 (9 buttons per row)
+    if (midiCol > 8) {
+        return null;
+    }
+    
+    // Flip vertically: MIDI row 0 (bottom) → Grid tens 8, MIDI row 7 (top) → Grid tens 1
+    const gridTens = 8 - midiRow;
+    const gridOnes = midiCol + 1;
+    return gridTens * 10 + gridOnes;
+}
+
+// Maps grid IDs back to MIDI notes for sending colors
+function mapGridIdToMidiNote(gridId) {
+    // Function buttons: Grid 91-98 → MIDI 104-111
+    if (gridId >= 91 && gridId <= 98) {
+        return 104 + (gridId - 91);
+    }
+    
+    // Grid pads (11-89)
+    const gridTens = Math.floor(gridId / 10);
+    const gridOnes = gridId % 10;
+    
+    // Only handle main grid (11-89)
+    if (gridTens < 1 || gridTens > 8 || gridOnes < 1 || gridOnes > 9) {
+        return null;
+    }
+    
+    // Launchpad Mini: Grid tens 1-8 → MIDI rows 7-0 (flip vertically)
+    const midiRow = 8 - gridTens;
+    const midiCol = gridOnes - 1;
+    return midiRow * 16 + midiCol;
+}
+
+// Colors - Launchpad Mini MK1 velocity-based colors
+let padColorRed = 75;      // Red (Launchpad Mini standard)
+let padColorGreen = 112;   // Green (Launchpad Mini standard)
+let padColorBlue = 79;     // Blue (closest available)
+let padColorPink = 107;    // Pink (closest available)
+let padColorYellow = 127;  // Yellow (Launchpad Mini standard)
+let padColorCyan = 78;     // Cyan (closest available)
+let padColorOrange = 83;   // Orange (Launchpad Mini standard)
+let padColorGray = 0;      // Off
 
 let padChannelControlButtonStatic = 176;
 let padChannelControlButtonStaticBlink = 177;
@@ -106,10 +178,19 @@ if (navigator.requestMIDIAccess) {
         midi = midiAccess; // save midi object to the global scope
 
         let midiOutputsIterator = midi.outputs.values();
+
+        console.log('Available MIDI outputs:');
+
         for (let output = midiOutputsIterator.next(); output && !output.done; output = midiOutputsIterator.next()) {
-            if (output.value.name === targetDeviceName) {
-                targetMidiDevice = output.value;
-                console.log('found', output.value.name);
+            console.log(output.value.name);
+            // Check if device name matches any of the target names
+            for (let targetName of targetDeviceNames) {
+                if (output.value.name.includes(targetName) || targetName.includes(output.value.name.split(' ')[0])) {
+                    targetMidiDevice = output.value;
+                    detectedDeviceName = output.value.name;
+                    console.log('found', output.value.name);
+                    break;
+                }
             }
         }
 
@@ -129,32 +210,51 @@ if (navigator.requestMIDIAccess) {
         }
         statusDiv.innerHTML = 'MIDI-device: ' + targetMidiDevice.name;
 
-        // Enable session mode
-        targetMidiDevice.send([240, 0, 32, 41, 2, 13, 16, 1, 247]);
-        // Switch device to session mode
-        targetMidiDevice.send([240, 0, 32, 41, 2, 13, 0, 0, 247]);
-
-
         const rows = 8;
         const cols = 8;
         let startValue = 81;
 
-        // walk through all buttons and turn off
+        // walk through all buttons and turn off (main 8x8 grid: 11-89)
         for (let row = 0; row < rows; row++) {
             for (let col = 0; col < cols; col++) {
                 let cell = startValue - row * 10 + col;
-                // SetColor(cell, padColorGray);
-                targetMidiDevice.send([padChannelStatic, cell, padColorGray]);
+                const midiNote = mapGridIdToMidiNote(cell);
+                if (midiNote !== null && midiNote >= 0 && midiNote <= 127) {
+                    try {
+                        targetMidiDevice.send([144, midiNote, padColorGray]);
+                    } catch (e) {
+                        console.error('Error sending MIDI to pad', cell, '(MIDI', midiNote, ')', e);
+                    }
+                }
             }
         }
 
-        // walk through all buttons and turn on orange color
-        // for (let row = 0; row < rows; row++) {
-        //     for (let col = 0; col < cols; col++) {
-        //         const cell = startValue - row * 10 + col;
-        //         SetColor(cell, padColorOrange);
-        //     }
-        // }
+        // Also initialize the right-side control buttons (89, 79, 69, 59, 49, 39, 29, 19)
+        for (let row = 0; row < rows; row++) {
+            let rightButtonId = 89 - (row * 10);
+            const midiNote = mapGridIdToMidiNote(rightButtonId);
+            if (midiNote !== null && midiNote >= 0 && midiNote <= 127) {
+                try {
+                    targetMidiDevice.send([144, midiNote, padColorGray]);
+                } catch (e) {
+                    console.error('Error sending MIDI to right button', rightButtonId, '(MIDI', midiNote, ')', e);
+                }
+            }
+        }
+
+        // Initialize function buttons (91-99)
+        // Grid 91-98 map to MIDI 104-111
+        // Grid 99 (logo) has no MIDI mapping
+        for (let col = 91; col <= 99; col++) {
+            const midiNote = mapGridIdToMidiNote(col);
+            if (midiNote !== null && midiNote >= 0 && midiNote <= 127) {
+                try {
+                    targetMidiDevice.send([144, midiNote, padColorGray]);
+                } catch (e) {
+                    console.error('Error sending MIDI to function button', col, '(MIDI', midiNote, ')', e);
+                }
+            }
+        }
 
 
         let inputs = midiAccess.inputs.values();
@@ -163,40 +263,29 @@ if (navigator.requestMIDIAccess) {
                 let type = event.data[0]; // Message type of MIDI event
                 let noteNumber = event.data[1]; // Note number
                 let velocity = event.data[2]; // 127 pressed, 0 released
-                // console.log(type, noteNumber, velocity);
-
-                console.log(noteNumber, velocity);
-                let td = tdNodesMap.get(noteNumber.toString());
+                
+                // Map MIDI note to grid ID
+                let gridId = mapMidiNoteToGridId(noteNumber);
+                
                 if (velocity > 0) {
-                    if (td) {
-                        switch (type) {
-                            case 176:
-                                // control button
-                                Trigger(noteNumber);
-                                break;
-                            case 144:
-                                // pad button
-                                Trigger(noteNumber);
-                                break;
-                        }
+                    // Key pressed
+                    console.log(`PRESSED - MIDI Note: ${noteNumber} → Grid ID: ${gridId}`);
+                    if (gridId !== null && tdNodesMap.has(gridId.toString())) {
+                        Trigger(gridId);
                     }
                 } else {
-                    if (td) {
-                        switch (type) {
-                            case 176:
-                                // control button
-                                // TriggerRelease(noteNumber);
-                                break;
-                            case 144:
-                                // pad button
-                                TriggerRelease(noteNumber);
-                                break;
-                        }
+                    // Key released
+                    if (gridId !== null && tdNodesMap.has(gridId.toString())) {
+                        TriggerRelease(gridId);
                     }
                 }
             };
         }
 
+    }).catch(function (error) {
+        console.error('Error accessing MIDI:', error);
+        let statusDiv = document.querySelector('#status');
+        statusDiv.innerHTML = 'Error: Could not access MIDI devices. Please check browser permissions.';
     });
 }
 
@@ -214,6 +303,13 @@ function Trigger(id) {
             Play(td.getAttribute('data-url'), id);
             break;
         case 'empty':
+            WrongButton(id);
+            break;
+        case 'up':
+        case 'down':
+        case 'left':
+        case 'right':
+            // Flash control buttons
             WrongButton(id);
             break;
         case 'stop':
@@ -358,46 +454,58 @@ function audioEndedHandler(noteNumber) {
 }
 
 async function SetColor(noteNumber, color, defaultChannel = padChannelStatic) {
-    let channel = defaultChannel
     if (targetMidiDevice) {
-
-        // let channel = padChannelStatic
-        if (noteNumber > 90) {
-            channel = padChannelControlButtonStatic;
+        // Convert grid ID to MIDI note
+        const midiNote = mapGridIdToMidiNote(noteNumber);
+        if (midiNote !== null && midiNote >= 0 && midiNote <= 127) {
+            try {
+                // Launchpad Mini: function buttons (104-111) use channel 176, all others use channel 144
+                let channel = (midiNote >= 104 && midiNote <= 111) ? 176 : 144;
+                targetMidiDevice.send([channel, midiNote, color]);
+            } catch (error) {
+                console.error("Error sending MIDI to pad", noteNumber, "(MIDI", midiNote, ")", "with color", color, ":", error);
+            }
         }
-        // if notenumber ending with 9 - it's control button
-        if (noteNumber % 10 === 9) {
-            channel = padChannelControlButtonStatic;
-        }
-
-        targetMidiDevice.send([channel, noteNumber, color]);
-        targetMidiDevice.onmidimessageerror = function (error) {
-            console.error("Error on midi send:", error);
-        };
     }
-    // check if cell node exists
+    
+    // check if cell node exists and update visual representation
     if (!tdNodesMap.has(noteNumber.toString())) {
         return;
     }
 
     let targetCell = tdNodesMap.get(noteNumber.toString());
-    targetCell.style.backgroundColor = colorMap[color];
+    if (colorMap[color]) {
+        targetCell.style.backgroundColor = colorMap[color];
+    }
 }
 
 function SetLogoColor(color) {
+    // Logo is Grid 99, which doesn't have a MIDI mapping in standard MK1 layout
     if (targetMidiDevice) {
-        targetMidiDevice.send([padChannelControlButtonPulse, padLogoID, color]);
+        // Don't try to send MIDI for logo since it's not connected to hardware
     }
     let targetCell = tdNodesMap.get(padLogoID.toString());
-    targetCell.style.backgroundColor = colorMap[color];
+    if (targetCell && colorMap[color]) {
+        targetCell.style.backgroundColor = colorMap[color];
+    }
 }
 
 function SetStopColor(color) {
     if (targetMidiDevice) {
-        targetMidiDevice.send([padChannelControlButtonStatic, padStopID, color]);
+        // Stop button is Grid 19 → convert to MIDI note
+        const midiNote = mapGridIdToMidiNote(padStopID);
+        if (midiNote !== null && midiNote >= 0 && midiNote <= 127) {
+            try {
+                targetMidiDevice.send([144, midiNote, color]);
+            } catch (error) {
+                console.error("Error sending MIDI to stop button:", error);
+            }
+        }
     }
     let targetCell = tdNodesMap.get(padStopID.toString());
-    targetCell.style.backgroundColor = colorMap[color];
+    if (targetCell && colorMap[color]) {
+        targetCell.style.backgroundColor = colorMap[color];
+    }
 }
 
 function handleDrop(dropTarget, e) {
@@ -473,8 +581,20 @@ function ClearTable() {
             const cell = 81 - row * 10 + col;
             SetColor(cell, padColorGray);
             let targetCell = tdNodesMap.get(cell.toString());
-            targetCell.textContent = cell;
-            targetCell.setAttribute('data-url', '');
+            if (targetCell) {
+                targetCell.textContent = cell;
+                targetCell.setAttribute('data-url', '');
+                targetCell.setAttribute('data-action', 'empty');
+            }
+        }
+    }
+    
+    // Also clear right-side control buttons
+    for (let row = 0; row < 8; row++) {
+        const rightButtonId = 89 - (row * 10);
+        SetColor(rightButtonId, padColorGray);
+        let targetCell = tdNodesMap.get(rightButtonId.toString());
+        if (targetCell) {
             targetCell.setAttribute('data-action', 'empty');
         }
     }
